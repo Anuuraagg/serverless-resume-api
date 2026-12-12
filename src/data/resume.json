@@ -1,0 +1,123 @@
+{
+  "resume_id": "default",
+  "personal": {
+    "full_name": "Alex Morgan",
+    "title": "Cloud & Serverless Engineer",
+    "email": "alex.morgan@example.com",
+    "phone": "+1-555-019-2834",
+    "location": "Seattle, WA, USA",
+    "summary": "Cloud engineer with 4+ years of experience designing, automating, and operating scalable serverless APIs and event-driven workloads on AWS using Lambda, API Gateway, DynamoDB, and CloudFormation/SAM.",
+    "links": {
+      "github": "https://github.com/alexmorgan-cloud",
+      "linkedin": "https://www.linkedin.com/in/alexmorgan-cloud",
+      "website": "https://alexmorgan.dev"
+    }
+  },
+  "experience": [
+    {
+      "id": "exp-001",
+      "company": "Nimbus Cloud Systems",
+      "role": "Senior Cloud Engineer",
+      "location": "Seattle, WA",
+      "start_date": "2024-02",
+      "end_date": "Present",
+      "highlights": [
+        "Designed and deployed serverless REST APIs using Amazon API Gateway, AWS Lambda (Python 3.12), and Amazon DynamoDB serving 5M+ monthly requests at 99.98% availability.",
+        "Authored reusable AWS SAM and CloudFormation templates for multi-environment CI/CD deployments, cutting provisioning time by 70%.",
+        "Enforced API key authentication, per-client usage plans, and throttling thresholds to protect downstream DynamoDB capacity."
+      ]
+    },
+    {
+      "id": "exp-002",
+      "company": "Stratos FinTech",
+      "role": "Cloud Backend Developer",
+      "location": "Austin, TX",
+      "start_date": "2021-07",
+      "end_date": "2024-01",
+      "highlights": [
+        "Built event-driven microservices with AWS Lambda, SQS, and DynamoDB single-table design using composite partition and sort keys.",
+        "Reduced AWS Lambda cold-start latency by 45% through dependency slimming, lazy SDK initialization, and memory right-sizing.",
+        "Automated DynamoDB table provisioning and backup policies via AWS CLI and CloudFormation."
+      ]
+    },
+    {
+      "id": "exp-003",
+      "company": "Cascadia Digital",
+      "role": "Junior Software Engineer",
+      "location": "Seattle, WA",
+      "start_date": "2020-07",
+      "end_date": "2021-06",
+      "highlights": [
+        "Developed Python REST services and automated unit/integration test suites with pytest.",
+        "Migrated legacy EC2 cron workloads to scheduled AWS Lambda functions, lowering monthly compute spend by 60%."
+      ]
+    }
+  ],
+  "education": [
+    {
+      "id": "edu-001",
+      "institution": "University of Washington",
+      "degree": "Bachelor of Science in Computer Science",
+      "location": "Seattle, WA",
+      "start_date": "2016-09",
+      "end_date": "2020-06",
+      "gpa": "3.85",
+      "honors": [
+        "Magna Cum Laude",
+        "Dean's List"
+      ],
+      "coursework": [
+        "Distributed Systems",
+        "Cloud Computing",
+        "Database Internals",
+        "Network Security"
+      ]
+    }
+  ],
+  "skills": {
+    "aws_serverless": [
+      "AWS Lambda",
+      "Amazon API Gateway",
+      "Amazon DynamoDB",
+      "AWS CloudFormation",
+      "AWS SAM",
+      "AWS IAM",
+      "Amazon CloudWatch"
+    ],
+    "programming": [
+      "Python",
+      "Node.js",
+      "TypeScript",
+      "SQL",
+      "Bash",
+      "PowerShell"
+    ],
+    "devops_iac": [
+      "AWS CLI",
+      "GitHub Actions",
+      "Docker",
+      "Terraform",
+      "pytest"
+    ],
+    "security_architecture": [
+      "API Key Authentication",
+      "Usage Plans & Throttling",
+      "Least-Privilege IAM",
+      "DynamoDB Partition/Sort Key Modeling"
+    ]
+  },
+  "certifications": [
+    {
+      "id": "cert-001",
+      "name": "AWS Certified Solutions Architect - Associate",
+      "issuer": "Amazon Web Services",
+      "issued_date": "2023-05"
+    },
+    {
+      "id": "cert-002",
+      "name": "AWS Certified Developer - Associate",
+      "issuer": "Amazon Web Services",
+      "issued_date": "2024-03"
+    }
+  ]
+}

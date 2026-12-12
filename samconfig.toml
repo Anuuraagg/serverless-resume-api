@@ -1,0 +1,10 @@
+version = 0.1
+
+[default.deploy.parameters]
+stack_name = "serverless-resume-api"
+resolve_s3 = true
+s3_prefix = "serverless-resume-api"
+region = "us-east-1"
+confirm_changeset = true
+capabilities = "CAPABILITY_IAM CAPABILITY_NAMED_IAM"
+parameter_overrides = "EnvironmentName=dev DataSource=auto ThrottleRateLimit=10 ThrottleBurstLimit=20 DailyQuotaLimit=1000"

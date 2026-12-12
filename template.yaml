@@ -1,0 +1,527 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Serverless Resume REST API on AWS using Amazon API Gateway (REST API with API Key
+  authentication and Usage Plan throttling), AWS Lambda (Python 3.12), and Amazon
+  DynamoDB with composite partition/sort keys and JSON file fallback.
+
+Parameters:
+  EnvironmentName:
+    Type: String
+    Default: dev
+    AllowedValues:
+      - dev
+      - staging
+      - prod
+    Description: Deployment stage and environment identifier.
+
+  ResumeId:
+    Type: String
+    Default: default
+    Description: Logical resume identifier used in the DynamoDB partition key (RESUME#<ResumeId>).
+
+  DataSource:
+    Type: String
+    Default: auto
+    AllowedValues:
+      - auto
+      - json
+      - dynamodb
+    Description: >
+      Data source mode: 'auto' reads DynamoDB when seeded and falls back to bundled JSON;
+      'json' reads only src/data/resume.json; 'dynamodb' requires DynamoDB items.
+
+  ExistingDynamoDBTableName:
+    Type: String
+    Default: ""
+    Description: >
+      Optional name of an existing DynamoDB table (e.g., created via AWS CLI or Console).
+      Leave empty to provision a new DynamoDB table as part of this stack.
+
+  ThrottleRateLimit:
+    Type: Number
+    Default: 10
+    MinValue: 1
+    Description: Steady-state API Gateway Usage Plan rate limit (requests per second).
+
+  ThrottleBurstLimit:
+    Type: Number
+    Default: 20
+    MinValue: 1
+    Description: API Gateway Usage Plan burst capacity (concurrent requests).
+
+  DailyQuotaLimit:
+    Type: Number
+    Default: 1000
+    MinValue: 1
+    Description: Maximum number of API requests permitted per day under the Usage Plan.
+
+Conditions:
+  ShouldCreateDynamoDBTable: !Equals [!Ref ExistingDynamoDBTableName, ""]
+
+Globals:
+  Function:
+    Runtime: python3.12
+    CodeUri: src/
+    MemorySize: 128
+    Timeout: 10
+    Architectures:
+      - x86_64
+    Environment:
+      Variables:
+        RESUME_TABLE_NAME: !If
+          - ShouldCreateDynamoDBTable
+          - !Ref ResumeDynamoDBTable
+          - !Ref ExistingDynamoDBTableName
+        RESUME_ID: !Ref ResumeId
+        DATA_SOURCE: !Ref DataSource
+
+Resources:
+  # ============================================================================
+  # 1. Amazon DynamoDB Table (Partition Key: pk, Sort Key: sk)
+  # ============================================================================
+  ResumeDynamoDBTable:
+    Type: AWS::DynamoDB::Table
+    Condition: ShouldCreateDynamoDBTable
+    Properties:
+      TableName: !Sub "${AWS::StackName}-resume-data-${EnvironmentName}"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      SSESpecification:
+        SSEEnabled: true
+      Tags:
+        - Key: Project
+          Value: ServerlessResumeAPI
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  # ============================================================================
+  # 2. Least-Privilege IAM Execution Role for Lambda Functions
+  # ============================================================================
+  ResumeLambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${AWS::StackName}-lambda-role-${EnvironmentName}"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service:
+                - lambda.amazonaws.com
+            Action:
+              - sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: DynamoDBResumeReadPolicy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:Query
+                  - dynamodb:DescribeTable
+                Resource: !If
+                  - ShouldCreateDynamoDBTable
+                  - !GetAtt ResumeDynamoDBTable.Arn
+                  - !Sub "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${ExistingDynamoDBTableName}"
+
+  # ============================================================================
+  # 3. AWS Lambda Functions (One Handler Function per Resume Resource)
+  # ============================================================================
+  PersonalFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-personal-${EnvironmentName}"
+      Handler: handlers.personal.lambda_handler
+      Role: !GetAtt ResumeLambdaExecutionRole.Arn
+      Description: Serves GET /personal resume profile information.
+
+  ExperienceFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-experience-${EnvironmentName}"
+      Handler: handlers.experience.lambda_handler
+      Role: !GetAtt ResumeLambdaExecutionRole.Arn
+      Description: Serves GET /experience and GET /experience/{id} work history.
+
+  EducationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-education-${EnvironmentName}"
+      Handler: handlers.education.lambda_handler
+      Role: !GetAtt ResumeLambdaExecutionRole.Arn
+      Description: Serves GET /education and GET /education/{id} academic background.
+
+  SkillsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-skills-${EnvironmentName}"
+      Handler: handlers.skills.lambda_handler
+      Role: !GetAtt ResumeLambdaExecutionRole.Arn
+      Description: Serves GET /skills and GET /skills/{category} technical skills.
+
+  ResumeFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-resume-${EnvironmentName}"
+      Handler: handlers.resume.lambda_handler
+      Role: !GetAtt ResumeLambdaExecutionRole.Arn
+      Description: Serves GET /resume (complete resume) and GET /health.
+
+  # ============================================================================
+  # 4. Amazon API Gateway REST API, Resources, Integrations & Methods
+  # ============================================================================
+  ResumeRestApi:
+    Type: AWS::ApiGateway::RestApi
+    Properties:
+      Name: !Sub "${AWS::StackName}-api-${EnvironmentName}"
+      Description: Serverless Resume REST API protected by API Key and Usage Plan.
+      ApiKeySourceType: HEADER
+      EndpointConfiguration:
+        Types:
+          - REGIONAL
+
+  PersonalResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref ResumeRestApi
+      ParentId: !GetAtt ResumeRestApi.RootResourceId
+      PathPart: personal
+
+  ExperienceResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref ResumeRestApi
+      ParentId: !GetAtt ResumeRestApi.RootResourceId
+      PathPart: experience
+
+  ExperienceItemResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref ResumeRestApi
+      ParentId: !Ref ExperienceResource
+      PathPart: "{id}"
+
+  EducationResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref ResumeRestApi
+      ParentId: !GetAtt ResumeRestApi.RootResourceId
+      PathPart: education
+
+  EducationItemResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref ResumeRestApi
+      ParentId: !Ref EducationResource
+      PathPart: "{id}"
+
+  SkillsResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref ResumeRestApi
+      ParentId: !GetAtt ResumeRestApi.RootResourceId
+      PathPart: skills
+
+  SkillsCategoryResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref ResumeRestApi
+      ParentId: !Ref SkillsResource
+      PathPart: "{category}"
+
+  ResumeResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref ResumeRestApi
+      ParentId: !GetAtt ResumeRestApi.RootResourceId
+      PathPart: resume
+
+  HealthResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref ResumeRestApi
+      ParentId: !GetAtt ResumeRestApi.RootResourceId
+      PathPart: health
+
+  # Lambda Invoke Permissions for API Gateway
+  PersonalInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref PersonalFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ResumeRestApi}/*/GET/personal"
+
+  ExperienceInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ExperienceFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ResumeRestApi}/*/GET/experience*"
+
+  EducationInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref EducationFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ResumeRestApi}/*/GET/education*"
+
+  SkillsInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref SkillsFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ResumeRestApi}/*/GET/skills*"
+
+  ResumeInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ResumeFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ResumeRestApi}/*/GET/*"
+
+  # API Methods (All Require x-api-key Header)
+  PersonalGetMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref ResumeRestApi
+      ResourceId: !Ref PersonalResource
+      HttpMethod: GET
+      AuthorizationType: NONE
+      ApiKeyRequired: true
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub "arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${PersonalFunction.Arn}/invocations"
+
+  ExperienceGetMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref ResumeRestApi
+      ResourceId: !Ref ExperienceResource
+      HttpMethod: GET
+      AuthorizationType: NONE
+      ApiKeyRequired: true
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub "arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${ExperienceFunction.Arn}/invocations"
+
+  ExperienceItemGetMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref ResumeRestApi
+      ResourceId: !Ref ExperienceItemResource
+      HttpMethod: GET
+      AuthorizationType: NONE
+      ApiKeyRequired: true
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub "arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${ExperienceFunction.Arn}/invocations"
+
+  EducationGetMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref ResumeRestApi
+      ResourceId: !Ref EducationResource
+      HttpMethod: GET
+      AuthorizationType: NONE
+      ApiKeyRequired: true
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub "arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${EducationFunction.Arn}/invocations"
+
+  EducationItemGetMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref ResumeRestApi
+      ResourceId: !Ref EducationItemResource
+      HttpMethod: GET
+      AuthorizationType: NONE
+      ApiKeyRequired: true
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub "arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${EducationFunction.Arn}/invocations"
+
+  SkillsGetMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref ResumeRestApi
+      ResourceId: !Ref SkillsResource
+      HttpMethod: GET
+      AuthorizationType: NONE
+      ApiKeyRequired: true
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub "arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${SkillsFunction.Arn}/invocations"
+
+  SkillsCategoryGetMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref ResumeRestApi
+      ResourceId: !Ref SkillsCategoryResource
+      HttpMethod: GET
+      AuthorizationType: NONE
+      ApiKeyRequired: true
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub "arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${SkillsFunction.Arn}/invocations"
+
+  ResumeGetMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref ResumeRestApi
+      ResourceId: !Ref ResumeResource
+      HttpMethod: GET
+      AuthorizationType: NONE
+      ApiKeyRequired: true
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub "arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${ResumeFunction.Arn}/invocations"
+
+  HealthGetMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref ResumeRestApi
+      ResourceId: !Ref HealthResource
+      HttpMethod: GET
+      AuthorizationType: NONE
+      ApiKeyRequired: true
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub "arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${ResumeFunction.Arn}/invocations"
+
+  # Deployment & Stage
+  ResumeApiDeployment:
+    Type: AWS::ApiGateway::Deployment
+    DependsOn:
+      - PersonalGetMethod
+      - ExperienceGetMethod
+      - ExperienceItemGetMethod
+      - EducationGetMethod
+      - EducationItemGetMethod
+      - SkillsGetMethod
+      - SkillsCategoryGetMethod
+      - ResumeGetMethod
+      - HealthGetMethod
+    Properties:
+      RestApiId: !Ref ResumeRestApi
+      Description: !Sub "Deployment for ${EnvironmentName} stage"
+
+  ResumeApiStage:
+    Type: AWS::ApiGateway::Stage
+    Properties:
+      StageName: !Ref EnvironmentName
+      RestApiId: !Ref ResumeRestApi
+      DeploymentId: !Ref ResumeApiDeployment
+      MethodSettings:
+        - ResourcePath: "/*"
+          HttpMethod: "*"
+          ThrottlingRateLimit: !Ref ThrottleRateLimit
+          ThrottlingBurstLimit: !Ref ThrottleBurstLimit
+          MetricsEnabled: true
+
+  # ============================================================================
+  # 5. API Key & Usage Plan (Authentication, Rate Limiting & Daily Quota)
+  # ============================================================================
+  ResumeApiKey:
+    Type: AWS::ApiGateway::ApiKey
+    DependsOn:
+      - ResumeApiStage
+    Properties:
+      Name: !Sub "${AWS::StackName}-key-${EnvironmentName}"
+      Description: API key required in the x-api-key header to invoke the Resume API.
+      Enabled: true
+      StageKeys:
+        - RestApiId: !Ref ResumeRestApi
+          StageName: !Ref EnvironmentName
+
+  ResumeUsagePlan:
+    Type: AWS::ApiGateway::UsagePlan
+    DependsOn:
+      - ResumeApiStage
+    Properties:
+      UsagePlanName: !Sub "${AWS::StackName}-usage-plan-${EnvironmentName}"
+      Description: Rate limiting and daily request quota for the Serverless Resume API.
+      ApiStages:
+        - ApiId: !Ref ResumeRestApi
+          Stage: !Ref EnvironmentName
+      Throttle:
+        RateLimit: !Ref ThrottleRateLimit
+        BurstLimit: !Ref ThrottleBurstLimit
+      Quota:
+        Limit: !Ref DailyQuotaLimit
+        Period: DAY
+
+  ResumeUsagePlanKey:
+    Type: AWS::ApiGateway::UsagePlanKey
+    Properties:
+      KeyId: !Ref ResumeApiKey
+      KeyType: API_KEY
+      UsagePlanId: !Ref ResumeUsagePlan
+
+Outputs:
+  ApiBaseUrl:
+    Description: Base URL for the deployed Serverless Resume REST API stage.
+    Value: !Sub "https://${ResumeRestApi}.execute-api.${AWS::Region}.amazonaws.com/${EnvironmentName}"
+
+  PersonalEndpointUrl:
+    Description: URL for retrieving personal information.
+    Value: !Sub "https://${ResumeRestApi}.execute-api.${AWS::Region}.amazonaws.com/${EnvironmentName}/personal"
+
+  ExperienceEndpointUrl:
+    Description: URL for retrieving work experience.
+    Value: !Sub "https://${ResumeRestApi}.execute-api.${AWS::Region}.amazonaws.com/${EnvironmentName}/experience"
+
+  EducationEndpointUrl:
+    Description: URL for retrieving education history.
+    Value: !Sub "https://${ResumeRestApi}.execute-api.${AWS::Region}.amazonaws.com/${EnvironmentName}/education"
+
+  SkillsEndpointUrl:
+    Description: URL for retrieving skills.
+    Value: !Sub "https://${ResumeRestApi}.execute-api.${AWS::Region}.amazonaws.com/${EnvironmentName}/skills"
+
+  ResumeEndpointUrl:
+    Description: URL for retrieving the complete resume.
+    Value: !Sub "https://${ResumeRestApi}.execute-api.${AWS::Region}.amazonaws.com/${EnvironmentName}/resume"
+
+  ApiKeyId:
+    Description: API Key ID (retrieve secret value with 'aws apigateway get-api-key --api-key <id> --include-value').
+    Value: !Ref ResumeApiKey
+
+  UsagePlanId:
+    Description: Usage Plan ID enforcing rate limiting and daily request quota.
+    Value: !Ref ResumeUsagePlan
+
+  DynamoDBTableName:
+    Description: Amazon DynamoDB table name storing resume items with pk/sk keys.
+    Value: !If
+      - ShouldCreateDynamoDBTable
+      - !Ref ResumeDynamoDBTable
+      - !Ref ExistingDynamoDBTableName
